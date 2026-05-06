@@ -1,7 +1,12 @@
+/**
+ * CeylonByte — Backend Server (Groq + Google Sheets Lead Capture)
+ */
+
 const express = require('express');
 const cors    = require('cors');
 const Groq    = require('groq-sdk');
 const path    = require('path');
+const https   = require('https');
 require('dotenv').config();
 
 const app    = express();
@@ -11,19 +16,65 @@ app.use(cors({ origin: process.env.ALLOWED_ORIGIN || '*' }));
 app.use(express.json({ limit: '4mb' }));
 app.use(express.static(path.join(__dirname, '..')));
 
+/* ── Send data to Google Apps Script webhook ── */
+function sendToSheet(payload) {
+  const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
+  if (!scriptUrl) return; // silently skip if not configured
+
+  const body = JSON.stringify(payload);
+  const url  = new URL(scriptUrl);
+
+  const options = {
+    hostname: url.hostname,
+    path:     url.pathname + url.search,
+    method:   'POST',
+    headers: {
+      'Content-Type':   'application/json',
+      'Content-Length': Buffer.byteLength(body),
+    },
+  };
+
+  const req = https.request(options, res => {
+    let data = '';
+    res.on('data', chunk => data += chunk);
+    res.on('end', () => {
+      console.log(`[Sheets] ${payload.type} saved:`, data.slice(0, 80));
+    });
+  });
+
+  req.on('error', err => console.error('[Sheets] Error:', err.message));
+  req.write(body);
+  req.end();
+}
+
+/* ── Lead capture endpoint (name + phone on Start Chat) ── */
+app.post('/api/lead', (req, res) => {
+  const { name, phone, message } = req.body;
+  if (!name) return res.status(400).json({ error: 'name required' });
+
+  sendToSheet({
+    type:    'lead',
+    name:    name.trim(),
+    phone:   phone?.trim() || 'Not provided',
+    message: message?.trim() || '',
+  });
+
+  console.log(`[Lead] New: ${name} ${phone}`);
+  res.json({ success: true });
+});
+
+/* ── Chat endpoint ── */
 app.post('/api/chat', async (req, res) => {
-  const { messages, systemPrompt } = req.body;
+  const { messages, systemPrompt, userName, userPhone } = req.body;
 
   if (!Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: 'messages array required' });
   }
 
+  const safe = messages.filter(m => ['user', 'assistant'].includes(m.role));
   const fullMessages = [
-    {
-      role: 'system',
-      content: systemPrompt ?? 'You are a helpful assistant for CeylonByte.',
-    },
-    ...messages.filter(m => ['user', 'assistant'].includes(m.role)),
+    { role: 'system', content: systemPrompt ?? 'You are a helpful assistant for CeylonByte.' },
+    ...safe,
   ];
 
   try {
@@ -33,7 +84,19 @@ app.post('/api/chat', async (req, res) => {
       messages:   fullMessages,
     });
 
-    const reply = response.choices[0]?.message?.content ?? 'Sorry, I had trouble responding.';
+    const reply = response.choices[0]?.message?.content ?? 'Sorry, something went wrong.';
+
+    // Save every user message to sheet for conversation history
+    const lastUserMsg = [...safe].reverse().find(m => m.role === 'user');
+    if (lastUserMsg && userName) {
+      sendToSheet({
+        type:    'message',
+        name:    userName,
+        phone:   userPhone || '',
+        message: lastUserMsg.content,
+      });
+    }
+
     res.json({ content: [{ type: 'text', text: reply }] });
 
   } catch (err) {
@@ -42,12 +105,18 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
+/* ── Health check ── */
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', provider: 'groq' });
+  res.json({
+    status:  'ok',
+    service: 'ceylonbyte-chatbot',
+    sheets:  !!process.env.GOOGLE_SCRIPT_URL,
+  });
 });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`\n  🟢 CeylonByte server running on http://localhost:${PORT}`);
-  console.log(`  📡 Groq API key: ${process.env.GROQ_API_KEY ? '✓ loaded' : '✗ MISSING'}\n`);
+  console.log(`\n  🟢 CeylonByte running on http://localhost:${PORT}`);
+  console.log(`  📡 Groq API key:     ${process.env.GROQ_API_KEY    ? '✓' : '✗ MISSING'}`);
+  console.log(`  📊 Google Sheets:    ${process.env.GOOGLE_SCRIPT_URL ? '✓' : '✗ Add GOOGLE_SCRIPT_URL'}\n`);
 });

@@ -222,16 +222,25 @@ Warm, confident, concise. You represent a founder who started from nothing and b
   });
 
   /* ── Start Chat (form submit) ── */
-  startBtn.addEventListener('click',()=>{
+  startBtn.addEventListener('click',async ()=>{
     const name=nameInp.value.trim();
     const phone=phoneInp.value.trim();
     if(!name){nameInp.focus();nameInp.style.borderColor='#ff6b6b';setTimeout(()=>nameInp.style.borderColor='',1500);return;}
     if(!termsChk.checked){termsChk.style.outline='2px solid #ff6b6b';setTimeout(()=>termsChk.style.outline='',1500);return;}
     userName=name;userPhone=phone?'+94'+phone:'';
     chatStarted=true;
+
+    // ── Save lead to Google Sheets + trigger email alert ──
+    try {
+      await fetch('/api/lead',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:userName, phone:userPhone, message:'Started a chat'}),
+      });
+    } catch(e){ console.warn('[Lead]',e); }
+
     welcome.classList.add('gone');
     chatEl.classList.add('active');
-    /* Warm greeting using their name */
     const greet=`Welcome, ${userName}! 👋 I'm Aria from CeylonByte. How can I help you today — are you looking to build something or learn more about our services?`;
     botMsg(greet);
     setTimeout(()=>inputEl.focus(),200);
@@ -297,7 +306,9 @@ Warm, confident, concise. You represent a founder who started from nothing and b
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
           messages:msgs.filter(m=>m.role!=='system'),
-          systemPrompt:context+SYSTEM
+          systemPrompt:context+SYSTEM,
+          userName:userName,
+          userPhone:userPhone,
         }),
       });
       if(!res.ok)throw new Error('HTTP '+res.status);
