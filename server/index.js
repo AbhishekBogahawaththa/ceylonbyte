@@ -16,34 +16,55 @@ app.use(cors({ origin: process.env.ALLOWED_ORIGIN || '*' }));
 app.use(express.json({ limit: '4mb' }));
 app.use(express.static(path.join(__dirname, '..')));
 
-/* ── Send data to Google Apps Script webhook ── */
+/* ── Send data to Google Apps Script via GET (avoids CORS block) ── */
 function sendToSheet(payload) {
   const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
-  if (!scriptUrl) return; // silently skip if not configured
+  if (!scriptUrl) return;
 
-  const body = JSON.stringify(payload);
-  const url  = new URL(scriptUrl);
+  // Build query string — GET requests bypass Apps Script CORS restrictions
+  const params = new URLSearchParams({
+    name:    payload.name    || '',
+    phone:   payload.phone   || '',
+    message: payload.message || '',
+    type:    payload.type    || 'lead',
+  });
+
+  const fullUrl = `${scriptUrl}?${params.toString()}`;
+  const url     = new URL(fullUrl);
 
   const options = {
     hostname: url.hostname,
-    path:     url.pathname + url.search,
-    method:   'POST',
-    headers: {
-      'Content-Type':   'application/json',
-      'Content-Length': Buffer.byteLength(body),
-    },
+    path:     url.pathname + '?' + params.toString(),
+    method:   'GET',
   };
 
   const req = https.request(options, res => {
+    // Follow redirects manually (Google redirects GET requests)
+    if (res.statusCode === 302 || res.statusCode === 301) {
+      const location = res.headers.location;
+      if (location) {
+        const rUrl = new URL(location);
+        const rOpts = {
+          hostname: rUrl.hostname,
+          path:     rUrl.pathname + rUrl.search,
+          method:   'GET',
+        };
+        const rReq = https.request(rOpts, rRes => {
+          let d = '';
+          rRes.on('data', c => d += c);
+          rRes.on('end', () => console.log(`[Sheets] ${payload.type} saved ✅`));
+        });
+        rReq.on('error', e => console.error('[Sheets redirect]', e.message));
+        rReq.end();
+        return;
+      }
+    }
     let data = '';
     res.on('data', chunk => data += chunk);
-    res.on('end', () => {
-      console.log(`[Sheets] ${payload.type} saved:`, data.slice(0, 80));
-    });
+    res.on('end', () => console.log(`[Sheets] ${payload.type}:`, data.slice(0,60)));
   });
 
   req.on('error', err => console.error('[Sheets] Error:', err.message));
-  req.write(body);
   req.end();
 }
 
